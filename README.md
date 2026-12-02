@@ -1,33 +1,48 @@
 # Loan Decision Workbench
 
-Loan Decision Workbench is a small underwriting application used as a senior full-stack engineering exercise. It contains a Next.js review interface, a Fastify API exposed through tRPC, and a PostgreSQL data model managed by Prisma.
+Full-stack loan underwriting application built with **Next.js App Router**, **Fastify + tRPC**, **Prisma**, and **PostgreSQL**. Implements a two-underwriter (four-eyes) manual approval workflow with optimistic concurrency control, atomic audit logging, and strict role-based access boundaries.
 
-The repository is intentionally a realistic starter rather than a finished reference implementation. If you are completing the exercise, read [TASK.md](./TASK.md) before changing the code.
+See [REVIEW.md](REVIEW.md) for the full architectural audit, edge-case hardening notes, and documented production tradeoffs.
 
-## Technology
+## Workflow & Invariants
 
-- TypeScript 5, pnpm workspaces, and Turborepo
-- Next.js App Router and React
-- Fastify and tRPC
-- Prisma and PostgreSQL
-- Redis development service
-- Vitest, Testing Library, ESLint, and Prettier
+```text
+PENDING_REVIEW ──[APPROVE <= €10,000]──────────────▶ APPROVED (terminal)
+       │
+       ├──[APPROVE > €10,000]──▶ PENDING_CONFIRMATION ──[CONFIRM by 2nd underwriter]──▶ APPROVED (terminal)
+       │                                │
+       │                                └──[REJECT by any underwriter]──▶ REJECTED (terminal, amount cleared)
+       └──[REJECT]──────────────────────────────────────────────────────▶ REJECTED (terminal)
+```
 
-## Quick start with a dev container
+- **Four-eyes dual control:** approvals above `1,000,000` minor units (€10,000) transition to `PENDING_CONFIRMATION` and record `proposedById`. A second, distinct `UNDERWRITER` must confirm (self-confirmation returns `FORBIDDEN`).
+- **Optimistic concurrency at the database layer:** `applyDecision` executes inside a single Prisma `$transaction` using a conditional `updateMany({ where: { id, status: { in: expectedStatuses } } })`. Concurrent decisions on the same application produce exactly one success and one `CONFLICT`.
+- **Atomic immutable audit trail:** every state transition inserts an audit record in the same DB transaction as the status update; if the audit write fails, the entire decision rolls back. Both `actorId` and `proposedById` use `ON DELETE RESTRICT` to preserve financial provenance.
+- **Role & boundary hardening:** only `UNDERWRITER` sessions can mutate decisions (`SUPPORT` is rejected); dev header authentication (`x-user-id`, `x-user-role`) fails closed; custom tRPC `errorFormatter` strips stack traces; logs omit customer PII (`taxId`, `nationalId`, `phone`, `email`).
+- **Exact money parsing:** frontend converts euro amounts via decimal-string integer arithmetic (no IEEE-754 float drift) and validates bounds (`1` to `2,147,483,647` minor units, `<= requestedAmountMinor`).
+- **Post-commit notifications:** dispatches `APPROVED`, `APPROVAL_PROPOSED`, or `REJECTED` via `LoanNotifier` after commit with failure isolation (logged without rolling back the persisted decision).
 
-The recommended setup is VS Code or another editor that supports the [Development Containers specification](https://containers.dev/).
+## Stack
 
-1. Install Docker and the Dev Containers extension.
-2. Open this repository and choose **Reopen in Container**.
-3. Wait for pnpm installation, Prisma migrations, and seed data to finish.
-4. Run `pnpm dev` in the workspace container terminal.
-5. Open <http://localhost:3000> and select the seeded application.
+- **Monorepo:** TypeScript 5, pnpm workspaces, Turborepo
+- **Web:** Next.js App Router, React, tRPC client
+- **API:** Fastify, tRPC, Zod validation
+- **Data:** Prisma, PostgreSQL (plus Redis provisioned in Docker Compose)
+- **Testing & QA:** Vitest, Testing Library, ESLint, Prettier
 
-The devcontainer supplies Node.js, pnpm, PostgreSQL, and Redis. Turborepo runs the web and API processes inside the workspace container; they are not separate Compose services. Ports 3000 and 4000 are forwarded automatically.
+## Repository Layout
 
-## Run on the host
+```text
+apps/api/          Fastify server, tRPC router, pure state machine, repository, Vitest suite
+apps/web/          Next.js App Router UI, status-aware decision form, dev role switcher, UI tests
+packages/config/   Shared TypeScript, ESLint, and Prettier config
+packages/db/       Prisma schema, expand-only migrations, idempotent seed script
+REVIEW.md          Initial audit, adversarial review pass, rollout/rollback & residual risks
+```
 
-Requirements: Node.js 24+, pnpm 10+, and Docker. Corepack reads the pinned pnpm version from `package.json`.
+## Quick Start
+
+Requirements: Node.js 24+, pnpm 10+, Docker.
 
 ```bash
 corepack enable
@@ -40,24 +55,21 @@ pnpm db:seed
 pnpm dev
 ```
 
-Docker Compose runs infrastructure only. Turborepo starts Next.js and Fastify on the host, watches both applications, and prefixes their output. The web application is available at <http://localhost:3000>, the API at <http://localhost:4000/trpc>, and the health endpoint at <http://localhost:4000/health>.
+- Web UI: `http://localhost:3000`
+- tRPC API: `http://localhost:4000/trpc`
+- Health check: `http://localhost:4000/health`
 
-Stop application processes with `Ctrl+C`, then stop infrastructure without deleting its data:
+Stop infrastructure without removing data:
 
 ```bash
 docker compose -f docker-compose.dev.yaml down
 ```
 
-Add `--volumes` only when you intentionally want to discard the local PostgreSQL and Redis data.
+### Dev Container
 
-To create a production build and run the built web and API processes locally:
+Alternatively, open the repository in VS Code with the Dev Containers extension and choose **Reopen in Container** (provisions Node.js, pnpm, PostgreSQL, and Redis automatically), then run `pnpm dev`.
 
-```bash
-pnpm build
-pnpm start
-```
-
-## Quality checks
+## Quality Checks
 
 ```bash
 pnpm test
@@ -65,24 +77,3 @@ pnpm lint
 pnpm format:check
 pnpm build
 ```
-
-## Repository layout
-
-```text
-apps/api/          Fastify server, tRPC router, and API public tests
-apps/web/          Next.js application, decision form, and UI public tests
-packages/config/   Shared TypeScript, ESLint, and Prettier configuration
-packages/db/       Prisma client, schema, migration, and seed
-```
-
-## Useful commands
-
-| Command           | Purpose                                                    |
-| ----------------- | ---------------------------------------------------------- |
-| `pnpm dev`        | Run web and API development tasks through Turborepo        |
-| `pnpm test`       | Run app-local public tests through Turborepo               |
-| `pnpm db:migrate` | Apply committed Prisma migrations                          |
-| `pnpm db:seed`    | Load development users and workflow fixtures               |
-| `pnpm lint`       | Run shared ESLint configuration in each workspace          |
-| `pnpm format`     | Apply the shared Prettier configuration                    |
-| `pnpm build`      | Generate Prisma and build all workspaces through Turborepo |

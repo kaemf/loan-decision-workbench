@@ -1,4 +1,4 @@
-[English](README.md) | **Українська**
+[English](README.md) | **Українська** | [Русский](README.ru.md)
 
 # Loan Decision Workbench
 

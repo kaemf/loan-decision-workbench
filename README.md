@@ -1,3 +1,5 @@
+**English** | [Українська](README.uk.md)
+
 # Loan Decision Workbench
 
 Full-stack loan underwriting application built with **Next.js App Router**, **Fastify + tRPC**, **Prisma**, and **PostgreSQL**. Implements a two-underwriter (four-eyes) manual approval workflow with optimistic concurrency control, atomic audit logging, and strict role-based access boundaries.
